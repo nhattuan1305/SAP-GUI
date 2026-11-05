@@ -1,6 +1,6 @@
 {
   "name": "sap-gui",
-  "description": "SAP GUI for Windows automation through the SAP GUI Scripting API: the mcp-sap-gui MCP server plus workflow commands",
+  "description": "SAP GUI for Windows automation through the SAP GUI Scripting API: the mcp-sap-gui MCP server plus workflow commands and skills",
   "license": "MIT",
   "repository": "https://github.com/kts982/mcp-sap-gui",
   "keywords": ["sap", "sap-gui", "mcp", "automation"]

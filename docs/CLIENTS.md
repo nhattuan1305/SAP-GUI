@@ -57,7 +57,7 @@ For one project only, commit a `.mcp.json` in its root (Claude Code asks once wh
 
 ### As a plugin
 
-The plugin adds the server and four commands: `/sap-explore`, `/sap-status`, `/sap-table-dump` and `/sap-policy`. In Claude Code:
+The plugin adds the server, four commands (`/sap-explore`, `/sap-status`, `/sap-table-dump` and `/sap-policy`) and four skills that Claude loads by itself when a task needs them: `sap-gui-basics` (the step-by-step loop on any screen), `sap-tables` (ALV grids, table controls and lists), `sap-popups-and-save` (popups, saving and confirmations) and `sap-spro-trees` (SPRO and other trees). In Claude Code:
 
 ```text
 /plugin marketplace add nhattuan1305/SAP-GUI

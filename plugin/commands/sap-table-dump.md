@@ -22,12 +22,11 @@ Steps:
 
 **If GuiTableControl:**
 - TableControls only show visible rows at a time
-- Check `total_rows`, `first_visible_row`, and `rows_returned` in the response
-- If there are more rows beyond what's visible:
+- Start with `start_row=0`, then check `has_more` and `next_start_row` in the response
+- While `has_more` is true:
   a. Collect the current page of data
-  b. Use `sap_scroll_table_control` to scroll to the next page (`position` = current `first_visible_row` + `rows_returned`)
-  c. Read again with `sap_read_table`
-  d. Repeat until the response has `empty_rows_from` (the data ends at that row) or you reached `total_rows`
+  b. Read again with `sap_read_table(start_row=next_start_row)`; it scrolls there itself
+  c. Stop when the response has `empty_rows_from` (the data ends at that row)
 - `total_rows` counts empty padding rows too, so it is usually more than the real entries
 
 After collecting all data:

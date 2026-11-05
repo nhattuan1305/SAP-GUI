@@ -7,6 +7,11 @@ Every release and what changed for someone running the server. The [GitHub relea
 ### Added
 
 - **Claude Code plugin.** `/plugin marketplace add nhattuan1305/SAP-GUI`, then `/plugin install sap-gui@sap-gui`, sets up the server and the `/sap-explore`, `/sap-status`, `/sap-table-dump` and `/sap-policy` commands in one step. `/sap-policy` changes which transactions are blocked without editing the policy file by hand: [Clients](docs/CLIENTS.md).
+- **Plugin skills.** The plugin also brings four skills that Claude loads when a task needs them: `sap-gui-basics`, `sap-tables`, `sap-popups-and-save` and `sap-spro-trees`. They describe the order of steps and which tool to pick, for example how to page through a table control or answer a popup about saving: [Clients](docs/CLIENTS.md#as-a-plugin).
+
+### Changed
+
+- **Tool descriptions rewritten for tool selection.** Every tool's description now follows one layout: what it does and on which SAP object, when to use it and which similar tool to use instead (ALV grid vs TableControl vs classic list, popup read vs answer, tree read vs search), the main response fields, and its safety notes. Tool names, parameters and behaviour are unchanged.
 
 ## 0.6.0 — 2026-10-28
 
