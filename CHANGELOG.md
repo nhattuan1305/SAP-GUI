@@ -6,7 +6,7 @@ Every release and what changed for someone running the server. The [GitHub relea
 
 ### Added
 
-- **Claude Code plugin.** `/plugin marketplace add nhattuan1305/SAP-GUI`, then `/plugin install sap-gui@sap-gui`, sets up the server and the `/sap-explore`, `/sap-status` and `/sap-table-dump` commands in one step: [Clients](docs/CLIENTS.md).
+- **Claude Code plugin.** `/plugin marketplace add nhattuan1305/SAP-GUI`, then `/plugin install sap-gui@sap-gui`, sets up the server and the `/sap-explore`, `/sap-status`, `/sap-table-dump` and `/sap-policy` commands in one step. `/sap-policy` changes which transactions are blocked without editing the policy file by hand: [Clients](docs/CLIENTS.md).
 
 ## 0.6.0 — 2026-10-28
 

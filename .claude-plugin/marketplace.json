@@ -8,7 +8,7 @@
     {
       "name": "sap-gui",
       "source": "./plugin",
-      "description": "SAP GUI for Windows automation: the mcp-sap-gui MCP server plus /sap-explore, /sap-status and /sap-table-dump commands"
+      "description": "SAP GUI for Windows automation: the mcp-sap-gui MCP server plus /sap-explore, /sap-status, /sap-table-dump and /sap-policy commands"
     }
   ]
 }

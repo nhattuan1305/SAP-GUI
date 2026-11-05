@@ -57,14 +57,14 @@ For one project only, commit a `.mcp.json` in its root (Claude Code asks once wh
 
 ### As a plugin
 
-The plugin adds the server and three commands: `/sap-explore`, `/sap-status` and `/sap-table-dump`. In Claude Code:
+The plugin adds the server and four commands: `/sap-explore`, `/sap-status`, `/sap-table-dump` and `/sap-policy`. In Claude Code:
 
 ```text
 /plugin marketplace add nhattuan1305/SAP-GUI
 /plugin install sap-gui@sap-gui
 ```
 
-It needs uv, like the other setups. The first start downloads the package, so `/mcp` may show a timeout once. Remove a `sap-gui` server you added with `claude mcp add` before, or both run. The plugin has no options; to pass options such as `--read-only`, use `claude mcp add` instead.
+It needs uv, like the other setups. The first start downloads the package, so `/mcp` may show a timeout once. Remove a `sap-gui` server you added with `claude mcp add` before, or both run. To change which transactions are blocked, run `/sap-policy`: it explains the choices and writes the [policy file](SECURITY_GUIDE.md#transaction-policy) for you. Other options, such as `--read-only`, cannot be set in the plugin; use `claude mcp add` for those.
 
 ## GitHub Copilot CLI
 
