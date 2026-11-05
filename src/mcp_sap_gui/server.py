@@ -1123,12 +1123,25 @@ async def sap_connect(
     user: str | None = None,
     language: str | None = None,
 ) -> dict:
-    """Connect to an SAP system by its name in SAP Logon Pad.
+    """Log on to an SAP system by opening its SAP Logon Pad entry (new connection).
 
-    Credentials are resolved from a .env file (SAP_USER, SAP_PASSWORD,
-    SAP_CLIENT, SAP_LANGUAGE) so passwords never appear in MCP tool calls.
-    Parameters provided here override the .env values (except password).
-    If SAP is already open and logged in, use sap_connect_existing instead."""
+    Use when no SAP session is open yet and the user wants a fresh logon.
+    Not for a session that is already logged in - use sap_connect_existing
+    (the common start).
+
+    Args:
+        system_description: exact entry name as shown in SAP Logon Pad.
+        client, user, language: override SAP_CLIENT, SAP_USER, SAP_LANGUAGE
+            from the .env file.
+
+    Returns: session info: system_name, system_number, client, user,
+    language, transaction, program, screen_number, session_number,
+    sap_gui_version, scripting_read_only.
+
+    Notes: The password comes only from SAP_PASSWORD in .env, so it never
+    appears in a tool call; without it the logon screen is filled but not
+    submitted. sap_disconnect closes this session later (this server opened
+    it)."""
     c = _ctrl(ctx)
     kwargs: dict[str, str] = {"system_description": system_description}
     # Resolve credentials: explicit param > env var > omit
@@ -1271,21 +1284,28 @@ async def sap_connect_existing(
     session_index: int = 0,
     system: str | None = None,
 ) -> dict | InputRequiredResult:
-    """Connect to an already open SAP session. Use this when SAP is already logged in.
+    """Attach to an SAP GUI session that is already open and logged in.
 
-    This is the most common starting point. connection_index=0 and session_index=0
-    connect to the first open session. Also attaches to SAP Business Client /
-    embedded SAP GUI sessions. Indexes come from sap_list_connections; a
-    connection with scripting_disabled=true cannot be attached.
+    Use when SAP is already logged in: the most common starting point.
+    Not for a fresh logon - use sap_connect. To see the open sessions and
+    their indexes first, use sap_list_connections.
 
-    system: pass it only when the user named the SAP system, as 'DEV' or
-    'DEV/100' (system/client). One open session on it is attached; several,
-    or none, return an error that lists what is open. The indexes are then
-    ignored.
+    Args:
+        connection_index, session_index: from sap_list_connections; 0 and 0
+            attach the first open session. Ignored when system is given.
+        system: pass only when the user named the system, as 'DEV' or
+            'DEV/100' (system/client). Exactly one open session on it is
+            attached; several or none return an error listing what is open.
 
+    Returns: session info (system_name, client, user, transaction,
+    session_number, sap_gui_version, scripting_read_only...) plus chosen_by:
+    named, dialog or index.
+
+    Notes: Also attaches to SAP Business Client / embedded SAP GUI sessions.
+    A connection with scripting_disabled=true cannot be attached.
     With the 'attach' confirmation point on, the user picks the session in a
-    dialog unless `system` names exactly one open session. The response
-    says how it was chosen (`chosen_by`: named, dialog or index)."""
+    dialog unless system names exactly one open session.
+    sap_disconnect later detaches but leaves an attached session open."""
     c = _ctrl(ctx)
     attach_point = ATTACH_POINT in active_confirmation_points(ctx)
 
@@ -1379,14 +1399,20 @@ async def sap_connect_existing(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_list_connections(ctx: Context) -> dict:
-    """List all open SAP connections and sessions.
+    """List every open SAP GUI connection and its sessions, with attach indexes.
 
-    Covers SAP Logon plus SAP Business Client / embedded SAP GUI sessions
-    (`host`: saplogon | sapguiserver). A connection with no sessions and
-    `scripting_disabled: true` means the server parameter sapgui/user_scripting
-    is off, so no session can be read. Each session has its system, client,
-    user, transaction, `session_number` (the "(2)" in "DEV(2)") and window
-    `title`."""
+    Use before sap_connect_existing to find connection_index/session_index,
+    or to choose between several systems or sessions. Not for details of the
+    attached session - use sap_get_session_info.
+
+    Returns: connections[]: index, description, host (saplogon |
+    sapguiserver), scripting_disabled, session_count, sessions[]: index, id,
+    system, client, user, transaction, session_number (the "(2)" in
+    "DEV(2)"), title (window title).
+
+    Notes: Covers SAP Logon plus SAP Business Client / embedded SAP GUI.
+    scripting_disabled: true with no sessions means the server parameter
+    sapgui/user_scripting is off, so no session can be read or attached."""
     c = _ctrl(ctx)
     connections = await _com(c.list_connections)
     return {"connections": connections}
@@ -1394,10 +1420,20 @@ async def sap_list_connections(ctx: Context) -> dict:
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_session_info(ctx: Context) -> dict:
-    """Get information about the current SAP session (system, client, user, transaction, screen).
+    """Read the attached session's system, client, user, language and transaction.
 
-    Also the SAP GUI release (sap_gui_version) and scripting_read_only: when
-    true, the SAP server allows read-only scripting and write tools refuse."""
+    Use to check which system/client/user you are on, the current
+    transaction before navigating away, or whether writes are possible.
+    Not for the current screen, status bar or popup - use
+    sap_get_screen_info. Not for other open sessions - use
+    sap_list_connections.
+
+    Returns: system_name, system_number, client, user, language,
+    transaction, program, screen_number, session_number, sap_gui_version
+    (SAP GUI release), scripting_read_only.
+
+    Notes: scripting_read_only true means the SAP server allows only
+    read-only scripting, so write tools refuse."""
     c = _ctrl(ctx)
     return _to_dict(await _com(c.get_session_info))
 
@@ -1408,15 +1444,26 @@ async def sap_get_session_info(ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_execute_transaction(tcode: str, ctx: Context) -> dict:
-    """Execute (start/run) an SAP transaction code (tcode), e.g. MM03, VA01, SM30.
+    """Start an SAP transaction (tcode) such as MM03, VA01, SE16, SM30 or SPRO.
 
-    Navigates to the transaction's initial screen. Always check the
-    screen info in the response to understand what screen you landed on.
-    Some transactions require /n prefix for SCWM (e.g., /n/SCWM/MON).
-    A bare /n leaves the current transaction (unsaved data is lost).
+    Use to open a transaction's initial screen from anywhere. Not for
+    function keys or toolbar actions inside a screen - use sap_send_key or
+    sap_press_button.
 
-    Subject to transaction blocklist/allowlist. Use sap_get_session_info
-    to see the current transaction before navigating away."""
+    Args:
+        tcode: the transaction code; /n is added when missing. Namespaced
+            codes may need the /n prefix, e.g. /n/SCWM/MON. /o opens a new
+            window. A bare /n leaves the current transaction (unsaved data
+            is lost).
+
+    Returns: transaction, screen (same fields as sap_get_screen_info: always
+    check it to see which screen you landed on), new_session_bound for /o.
+
+    Notes: Checked against the transaction policy (blocklist/allowlist); a
+    blocked tcode returns an error and nothing is sent. Use
+    sap_get_session_info to see the current transaction before navigating
+    away. Refused in read-only mode. Under the 'transactions' confirmation
+    point the user approves first."""
     _check_write(ctx)
     _enforce_transaction_policy(tcode)
     c = _ctrl(ctx)
@@ -1435,18 +1482,25 @@ async def sap_send_key(
     ],
     ctx: Context,
 ) -> dict | InputRequiredResult:
-    """Press a keyboard key / function key in the SAP window (sendVKey).
+    """Press a keyboard / function key in the main SAP window (sendVKey).
 
-    Common keys: Enter (confirm), F1 (Help), F3 (Back), F4 (search help /
-    value help), F5 (Refresh), F8 (Execute), F11 (Save), F12 (Cancel/Escape).
-    Also supports Shift+F1..F9 and Ctrl+F, Ctrl+G, Ctrl+P.
+    Use for Enter, F3 Back, F4 value help, F8 Execute, F12 Cancel and other
+    function keys. Not for a named screen or toolbar button - use
+    sap_press_button; for popup buttons use sap_handle_popup.
 
-    A key that is not active on the screen is not sent: the response has an
-    error and available_keys, the keys this screen accepts.
+    Args:
+        key: Enter (confirm), F1 (Help), F3/Back, F4 (search help / value
+            help), F5/Refresh, F8/Execute, F11/Save, F12/Cancel (Escape),
+            also Shift+F1..F9 and Ctrl+F, Ctrl+G, Ctrl+P.
 
-    F11 / Save requires user confirmation via elicitation before proceeding;
-    the response then has confirmed_by_user: true. A declined save
-    returns status 'cancelled' with an error."""
+    Returns: vkey and screen (screen info after the key, including any popup).
+
+    Notes: A key that is not active on the screen is not sent: the response
+    has an error and available_keys, the keys this screen accepts.
+    F11 / Save always asks the user to confirm first (elicitation); the
+    response then has confirmed_by_user: true. A declined save returns
+    status 'cancelled' with an error and nothing is sent. A client without
+    elicitation cannot save (fail closed)."""
     _check_write(ctx)
     vkey = _parse_key(key)
     c = _ctrl(ctx)
@@ -1474,28 +1528,31 @@ async def sap_send_key(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_screen_info(ctx: Context) -> dict:
-    """Get current SAP screen info: transaction, program, screen number, window
-    title, and status bar message (success/error/warning text).
+    """Read the current screen: transaction, program, dynpro number, title, status bar.
 
-    Reads from ``session.ActiveWindow`` so the response always reflects
-    what the user sees.  The ``active_window`` field tells you which
-    window is in focus (e.g. ``wnd[0]`` for the main screen, ``wnd[1]``
-    for a popup).  The ``title`` comes from the active window.
+    Use to see where you are and read the status bar message (success/
+    error/warning) after an action. Not for system/client/user - use
+    sap_get_session_info. Not for the fields on the screen - use
+    sap_get_screen_elements. For full popup content with element IDs use
+    sap_get_popup_window.
 
-    Every action tool (press_button, send_key, select_menu, etc.) returns
-    this same screen info, so you always know when a popup appears.
-    Use sap_get_popup_window for full popup content (texts, buttons).
+    Returns: active_window (wnd[0] main screen, wnd[1].. popup), transaction,
+    program, screen_number, title (of the active window), message,
+    message_type, message_id, message_number; popup (compact digest: texts,
+    buttons, prefilled inputs) when a popup is open.
+    Only when true: message_has_long_text (sap_press_button on 'wnd[0]/sbar'
+    opens it), message_as_popup (the message also sits in a popup that must
+    be closed first). Only when set: subscreens (sub-screens on the active
+    window as "program:dynnr", outer first), cursor (ID of the field the
+    cursor is in).
 
-    Present only when true: message_has_long_text (sap_press_button on
-    'wnd[0]/sbar' opens it) and message_as_popup (the message also sits in a
-    popup that must be closed first).
-
-    Present only when set: subscreens, the sub-screens on the active window
-    as "program:dynnr", outer first (program / screen_number name only the
-    main screen, so an RF step, a tab page or a detail area that changes
-    shows only here), and cursor, the ID of the field the cursor is in. A
-    screen redisplayed without a message, e.g. for an empty required
-    field, still moves the cursor to that field."""
+    Notes: Reads session.ActiveWindow, so it reflects what the user sees.
+    Every action tool (press_button, send_key, select_menu...) returns this
+    same screen info, so you know as soon as a popup appears.
+    program/screen_number name only the main screen: an RF step, a tab page
+    or a detail area that changes shows only in subscreens.
+    A screen redisplayed without a message (e.g. an empty required field)
+    still moves cursor to that field."""
     c = _ctrl(ctx)
     return await _com(c.get_screen_info)
 
@@ -1506,31 +1563,43 @@ async def sap_get_screen_info(ctx: Context) -> dict:
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_read_field(field_id: str, ctx: Context) -> dict:
-    """Read the value of a field on the current SAP screen.
+    """Read one screen field's value and properties on the current SAP screen.
 
-    Returns value, type, changeable status, and labels (left/right).
-    For a dropdown, value is the selected entry's text and key its key.
-    For a radio button or checkbox, value is its label and selected says
-    whether it is selected.
-    Use sap_get_screen_elements to discover field IDs on unknown screens."""
+    Use when you need the value of a single input field, dropdown, checkbox,
+    radio button or label. Not for multiline long texts - use
+    sap_read_textedit; not for ALV grid / TableControl cells - use
+    sap_read_table; not for HTML viewers - use sap_read_shell_content.
+    Find field IDs with sap_get_screen_elements; never guess them.
+
+    Returns: field_id, value, type, name, changeable, and when available
+    required, max_length, numerical, highlighted, left_label, right_label.
+    A dropdown (GuiComboBox) gives value = selected entry's text and key =
+    its key. A radio button or checkbox gives value = its label and
+    selected = true/false."""
     c = _ctrl(ctx)
     return await _com(lambda: c.read_field(field_id))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_set_field(field_id: str, value: str, ctx: Context) -> dict:
-    """Set (type/enter) a value into an input field on the current SAP screen.
+    """Type a value into ONE input field or dropdown on the current SAP screen.
 
-    Works on GuiTextField and GuiCTextField input fields, and on dropdowns
-    (GuiComboBox, ID prefix cmb): there value picks the entry by its key or
-    its text, and the response reports the key and text selected. For
-    filling in multiple fields of a form at once, use sap_set_batch_fields
-    instead. After setting a field, you may need to press Enter to trigger
-    validation.
+    Use when you change a single GuiTextField / GuiCTextField, or pick a
+    dropdown entry (GuiComboBox, ID prefix cmb) by its key or text - the
+    same as sap_select_combobox_entry. Not for several fields of a form,
+    selection screen or TableControl - use sap_set_batch_fields (one call).
+    Not for multiline long texts - use sap_set_textedit; not for ALV grid
+    cells - use sap_modify_cell.
 
-    A value longer than the field (MaxLength) or a field that is not
-    changeable is refused before writing: status 'rejected' and an error
-    that says which, and the field keeps its content."""
+    Returns: field_id, value, status 'success'. For a dropdown also key and
+    value of the entry selected.
+
+    Notes: Nothing is validated until Enter: call sap_send_key('Enter') if
+    the screen must check the value. A value longer than the field
+    (MaxLength) or a field that is not changeable is refused before
+    writing: status 'rejected', an error saying which, and the field keeps
+    its content. Writing the command field (wnd[0]/tbar[0]/okcd) is checked
+    against the transaction policy; prefer sap_execute_transaction."""
     _check_write(ctx)
     _check_okcode_bypass(field_id, value)
     c = _ctrl(ctx)
@@ -1539,18 +1608,26 @@ async def sap_set_field(field_id: str, value: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequiredResult:
-    """Press (click) a pushbutton or toolbar button on the current SAP screen.
+    """Press a pushbutton or toolbar button (tbar[0]/tbar[1]) on a screen or popup.
 
-    Returns screen info after the press so you can detect navigation or popups.
-    Use sap_get_toolbar_buttons to discover toolbar button IDs.
-    Use sap_get_screen_elements to find on-screen button IDs.
-    When screen info has message_has_long_text, pressing 'wnd[0]/sbar' opens
-    that long text (Diagnosis / Procedure), usually as a list popup: read it
-    with sap_read_list(window_id='wnd[1]').
+    Use when you click a GuiButton by ID: on-screen buttons (IDs from
+    sap_get_screen_elements), system/application toolbar buttons (IDs from
+    sap_get_toolbar_buttons), or a button of a popup wnd[1]. Not for ALV
+    grid toolbar buttons - use sap_press_alv_toolbar_button. To answer a
+    popup by meaning (Yes/No/OK/Cancel) without knowing IDs, use
+    sap_handle_popup. For F-keys and Enter use sap_send_key.
 
-    A popup button is checked like sap_handle_popup's press: a press that
-    may save, or any answer but Cancel to a popup question the tool cannot
-    read, asks the user first (confirmed_by_user: true when accepted)."""
+    Returns: button_id, status 'pressed', and screen info after the press
+    (detect navigation, popups, status bar message).
+
+    Notes: Pressing the Save button (tbar[0]/btn[11]) always asks the user
+    first, like F11. A popup button is checked like sap_handle_popup's
+    press: a press that may save, or any answer but Cancel to a popup
+    question the tool cannot read, asks the user first (confirmed_by_user:
+    true when accepted). When screen info has message_has_long_text,
+    pressing 'wnd[0]/sbar' opens that long text (Diagnosis / Procedure),
+    usually as a list popup: read it with
+    sap_read_list(window_id='wnd[1]')."""
     _check_write(ctx)
     c = _ctrl(ctx)
 
@@ -1585,11 +1662,16 @@ async def sap_press_button(button_id: str, ctx: Context) -> dict | InputRequired
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_menu(menu_id: str, ctx: Context) -> dict:
-    """Select a menu item from the menu bar or a submenu.
+    """Select a menu bar item or submenu entry (wnd[0]/mbar) on the current screen.
 
-    Example: 'wnd[0]/mbar/menu[1]/menu[0]'.
-    Use sap_get_screen_elements on 'wnd[0]/mbar' to discover menu structure.
-    Returns screen info after selection so you can detect navigation."""
+    Use when the function you need is only in the menu bar (e.g. Goto,
+    Extras, Environment, System). Discover the menu structure with
+    sap_get_screen_elements(container_id='wnd[0]/mbar'); never guess menu
+    IDs. Example ID: 'wnd[0]/mbar/menu[1]/menu[0]'. For toolbar buttons
+    use sap_press_button.
+
+    Returns: menu_id, status 'selected', and screen info after selection
+    so you can detect navigation."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_menu(menu_id))
@@ -1597,10 +1679,16 @@ async def sap_select_menu(menu_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_checkbox(checkbox_id: str, ctx: Context, selected: bool = True) -> dict:
-    """Select or deselect a checkbox on the current SAP screen.
+    """Check or uncheck a checkbox (GuiCheckBox) on the current SAP screen.
 
-    Set selected=false to uncheck. Use sap_get_screen_elements with
-    type_filter='GuiCheckBox' to find checkbox IDs."""
+    Use when you change a checkbox on a selection screen or form. Find IDs
+    with sap_get_screen_elements(type_filter='GuiCheckBox'); its selected
+    value shows the current state.
+
+    Args:
+        selected: true to check (default), false to uncheck.
+
+    Returns: checkbox_id, selected, status 'success'."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_checkbox(checkbox_id, selected))
@@ -1608,10 +1696,13 @@ async def sap_select_checkbox(checkbox_id: str, ctx: Context, selected: bool = T
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_radio_button(radio_id: str, ctx: Context) -> dict:
-    """Select a radio button on the current SAP screen.
+    """Select a radio button (GuiRadioButton) on the current SAP screen.
 
-    Use sap_get_screen_elements with type_filter='GuiRadioButton'
-    to find radio button IDs on the current screen."""
+    Use when you pick one option of a radio button group. Find IDs with
+    sap_get_screen_elements(type_filter='GuiRadioButton'); selected shows
+    which one is on now.
+
+    Returns: radio_id, status 'success'."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_radio_button(radio_id))
@@ -1619,12 +1710,15 @@ async def sap_select_radio_button(radio_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_combobox_entry(combobox_id: str, key_or_value: str, ctx: Context) -> dict:
-    """Select an entry in a combobox/dropdown by its key or display value text.
+    """Pick an entry of a dropdown (GuiComboBox, ID prefix cmb) by key or text.
 
-    Accepts either the technical key or the visible display text.
-    Use sap_get_combobox_entries first to see all valid options.
-    F4 opens nothing on a dropdown; sap_set_field selects entries the same
-    way."""
+    Use when you change a dropdown. It accepts the technical key, the
+    visible text, or "key text". sap_set_field (and sap_set_batch_fields)
+    select dropdown entries the same way. Use sap_get_combobox_entries
+    first to see the valid options. F4 opens nothing on a dropdown.
+
+    Returns: combobox_id, key and value of the entry selected, status
+    'success'; when no entry matches, an error and a hint."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_combobox_entry(combobox_id, key_or_value))
@@ -1632,10 +1726,15 @@ async def sap_select_combobox_entry(combobox_id: str, key_or_value: str, ctx: Co
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_tab(tab_id: str, ctx: Context) -> dict:
-    """Select a tab in a tab strip control.
+    """Switch to a tab of a tab strip on the current SAP screen.
 
-    Returns screen info after selection (tab content changes).
-    Tab IDs typically look like 'wnd[0]/usr/tabsTABSTRIP/tabpTAB01'."""
+    Use when the fields you need sit on another tab. Tab IDs typically look
+    like 'wnd[0]/usr/tabsTABSTRIP/tabpTAB01'; find them with
+    sap_get_screen_elements. The new tab's fields are only discoverable
+    after the switch.
+
+    Returns: tab_id, status 'success', and screen info after selection
+    (tab content changes)."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_tab(tab_id))
@@ -1643,9 +1742,13 @@ async def sap_select_tab(tab_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_combobox_entries(combobox_id: str, ctx: Context) -> dict:
-    """List all entries in a combobox/dropdown.
+    """List all entries of a dropdown (GuiComboBox) and its current selection.
 
-    Returns key-value pairs so you know which values are valid."""
+    Use when you need the valid values before calling
+    sap_select_combobox_entry or sap_set_field on a dropdown.
+
+    Returns: combobox_id, current_key, current_value, entry_count, entries
+    (list of key/value pairs)."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_combobox_entries(combobox_id))
 
@@ -1659,18 +1762,15 @@ async def sap_set_batch_fields(
     verbose: bool = False,
     validate_partial: bool = False,
 ) -> dict:
-    """Fill in multiple input fields at once (dict of field_id to value).
+    """Fill many input fields in one call: a form, selection screen or TableControl.
 
-    Use this to fill a form or selection screen in one call — more
-    efficient than repeated sap_set_field calls. Table-control cells work
-    too: take the cell_id template of each column from
-    sap_read_table(columns_only=true) and replace {row}. A dropdown (cmb)
-    takes an entry's key or text, as in sap_set_field.
-
-    The result gives counts; `results` lists only the fields that did NOT
-    succeed (all of them with verbose=true). Check failed == 0: a field
-    that was not set does not stop the others. With --strict-errors such a
-    batch is returned as an error.
+    Use when you set more than one field (dict of field_id to value) - more
+    efficient than repeated sap_set_field calls. TableControl cells (SM30
+    maintenance views, customizing tables) work too: take each column's
+    cell_id template from sap_read_table(columns_only=true) and replace
+    {row}. A dropdown (cmb) takes an entry's key or text, as in
+    sap_set_field. Not for ALV grid cells - use sap_modify_cell; not for
+    multiline texts - use sap_set_textedit.
 
     Args:
         fields: Dict mapping field_id -> value.
@@ -1684,7 +1784,16 @@ async def sap_set_batch_fields(
         verbose: List every field in `results`, not only the failures.
         validate_partial: With validate=true, press Enter even when some
             fields failed.
-    """
+
+    Returns: total, succeeded, failed, skipped; `results` lists only the
+    fields that did NOT succeed (every field with verbose=true). With
+    validate: `validation` (performed, message, message_type, screen,
+    highlighted_fields).
+
+    Notes: Check failed == 0: a field that was not set does not stop the
+    others. With --strict-errors such a batch is returned as an error.
+    Command-field (okcd) values are checked against the transaction
+    policy."""
     _check_write(ctx)
     for fid, val in fields.items():
         _check_okcode_bypass(fid, str(val))
@@ -1699,19 +1808,37 @@ async def sap_set_batch_fields(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_read_textedit(textedit_id: str, ctx: Context, max_lines: int = 0) -> dict:
-    """Read the content of a multiline text editor (GuiTextedit) —
-    long texts, notes, comments, document text.
+    """Read a multiline text editor (GuiTextedit): long texts, notes, comments.
 
-    Returns full text and line count. Use max_lines to cap output for
-    large text editors (0 = all lines)."""
+    Use when the content is a multiline text box (long texts, notes,
+    comments, document text). Not for single-line fields - use
+    sap_read_field; not for HTML viewers - use sap_read_shell_content.
+
+    Args:
+        max_lines: Cap the number of lines returned for large text editors
+            (0 = all lines).
+
+    Returns: textedit_id, text (full text, lines joined by newlines),
+    line_count, changeable; when capped also truncated=true and
+    total_lines."""
     c = _ctrl(ctx)
     return await _com(lambda: c.read_textedit(textedit_id, max_lines))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_set_textedit(textedit_id: str, text: str, ctx: Context) -> dict:
-    """Write text into a multiline text editor (GuiTextedit) —
-    long texts, notes, comments, document text."""
+    """Replace the whole text of a multiline text editor (GuiTextedit).
+
+    Use when you write long texts, notes, comments or document text into a
+    multiline text box. The previous content is replaced, not appended:
+    read it first with sap_read_textedit if you need to keep it. Not for
+    single-line fields - use sap_set_field.
+
+    Returns: textedit_id, status 'success'.
+
+    Notes: For a protected editor only the unprotected part is set. The
+    command field (okcd) as target is checked against the transaction
+    policy."""
     _check_write(ctx)
     # set_textedit writes .Text on any element Id, the command field included.
     _check_okcode_bypass(textedit_id, text)
@@ -1721,11 +1848,13 @@ async def sap_set_textedit(textedit_id: str, text: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_set_focus(element_id: str, ctx: Context) -> dict:
-    """Set focus to any screen element by its ID.
+    """Put the cursor (focus) on any screen element by its ID.
 
-    Some SAP actions require focus on a specific element before they work
-    (e.g., F4 search help on a field). Use this to set focus before
-    sending keys with sap_send_key."""
+    Use when an SAP action works on the focused element (e.g. F4 search
+    help on a field): set the focus here, then send the key with
+    sap_send_key. For ALV grid cells use sap_set_current_cell instead.
+
+    Returns: element_id, status 'success'."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_focus(element_id))
@@ -1744,29 +1873,38 @@ async def sap_read_table(
     columns_only: bool = False,
     start_row: Optional[int] = None,
 ) -> dict:
-    """Read rows from a table on the current screen — ALV grid (report/list
-    output) or TableControl (SM30 maintenance view, customizing screens).
+    """Read rows or column schema of a table: ALV grid or TableControl (both).
 
-    Auto-detects the table type. The response includes a 'table_type' field
-    ('GuiGridView' for ALV or 'GuiTableControl') so you know which
-    type-specific tools to use next (e.g., sap_get_alv_toolbar for ALV,
-    sap_scroll_table_control for TableControl).
+    Use when a screen shows an ALV grid (GuiGridView, report output) or a
+    TableControl (GuiTableControl: SM30 view, customizing screens). The type
+    is auto-detected. Not for a classic ABAP WRITE list or an F4 hit list -
+    use sap_read_list. Find table_id with sap_get_screen_elements.
 
-    Use columns_only=true for schema discovery (returns column metadata
-    only, no data). For a TableControl it also gives each column's cell_type
-    and a cell_id template ({row} = zero-based visible row) for
-    sap_set_batch_fields. Use columns to fetch only specific columns (CSV).
-    Use start_row to paginate through large tables. On a TableControl a
-    start_row (0 included) scrolls there first; without one the read starts
-    where the table is scrolled now (e.g. after Position...).
-    first_visible_row says which row is on top.
+    Args:
+        max_rows: row limit (default 100); a server cap gives capped_to.
+        columns: CSV of column names to return (default: all).
+        columns_only: column metadata only, no data (schema discovery,
+            lighter than sap_get_column_info). On a TableControl it adds each
+            column's cell_type and cell_id template ({row} = zero-based
+            VISIBLE row) for sap_set_batch_fields.
+        start_row: absolute row to start at. ALV: rows skipped (default 0).
+            TableControl: scrolls there first (0 included); omitted, the read
+            starts where the table is scrolled now (e.g. after Position...).
 
-    A TableControl read returns at most the visible rows: page with
-    start_row=next_start_row while has_more is true. start_row_note
-    explains a clamped or failed scroll. total_rows counts its empty lines
-    too (SM30 pads the view). When the read reaches the first empty row,
-    the response has empty_rows_from, that row's absolute index: the data
-    ends there."""
+    Returns: table_type ('GuiGridView' or 'GuiTableControl': tells which
+    type-specific tools fit, e.g. sap_get_alv_toolbar vs
+    sap_scroll_table_control), total_rows, columns, column_info, data (each
+    row has _absolute_row_index). TableControl adds first_visible_row (row
+    on top), next_start_row, has_more, empty_rows_from, start_row_note.
+
+    Notes: A TableControl read returns at most the visible rows: page with
+    start_row=next_start_row while has_more is true. Prefer this over
+    sap_scroll_table_control for reading.
+    TableControl total_rows counts empty padding lines (SM30 pads the view);
+    empty_rows_from is the first empty row's absolute index: data ends there.
+    start_row_note explains a clamped or failed scroll.
+    ALV: unread_from_row + note mean the grid would not scroll (read-only
+    scripting), so only the rows on screen were read."""
     c = _ctrl(ctx)
     capped = min(max_rows, config.max_table_rows)
     return _note_cap(await _com(lambda: c.read_table(
@@ -1777,23 +1915,33 @@ async def sap_read_table(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_alv_toolbar(grid_id: str, ctx: Context) -> dict:
-    """Get all toolbar buttons from an ALV grid.
+    """List the toolbar buttons of an ALV grid (GuiGridView only).
 
-    Returns button IDs, texts, and types. Use this to discover available
-    actions (sort, filter, export, etc.) before pressing them with
-    sap_press_alv_toolbar_button. Only works on GuiGridView (ALV),
-    not GuiTableControl."""
+    Use when you need the button ID of an ALV action (sort, filter, export,
+    layout, ...) before sap_press_alv_toolbar_button. Not for the screen's
+    system/app toolbar (tbar[0]/tbar[1]) - use sap_get_toolbar_buttons. Does
+    NOT work on a TableControl (GuiTableControl).
+
+    Returns: button_count, buttons (index, id, text, type such as Button /
+    Menu / ButtonAndMenu, tooltip, enabled)."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_alv_toolbar(grid_id))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_press_alv_toolbar_button(grid_id: str, button_id: str, ctx: Context) -> dict:
-    """Press a toolbar button on an ALV grid (e.g., sort, filter, export).
+    """Press a button on an ALV grid's own toolbar (GuiGridView only).
 
-    Use sap_get_alv_toolbar to find button IDs. A menu button (Menu /
-    ButtonAndMenu) opens its menu and the response lists menu_items (text and
-    function_code); pick one with sap_select_alv_context_menu_item."""
+    Use when you need an ALV toolbar action (sort, filter, export, ...); get
+    button_id from sap_get_alv_toolbar. Not for the screen toolbar or a
+    pushbutton - use sap_press_button. Not for a TableControl.
+
+    Returns: status 'pressed' plus screen; for a menu button (Menu /
+    ButtonAndMenu) status 'menu_opened' and menu_items (text, function_code,
+    nested items): pick one with sap_select_alv_context_menu_item.
+
+    Notes: An ALV toolbar Save button is not covered by the Save
+    confirmation gate: get the user's OK before pressing one."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.press_alv_toolbar_button(grid_id, button_id))
@@ -1807,23 +1955,23 @@ async def sap_select_alv_context_menu_item(
     toolbar_button_id: str | None = None,
     select_by: Literal["auto", "id", "text", "position"] = "auto",
 ) -> dict:
-    """Select an item from an opened ALV context menu.
+    """Select an item in an ALV grid's toolbar menu or context menu (ALV only).
 
-    First use sap_press_alv_toolbar_button on a Menu button to open it,
-    then use this to select an item. Alternatively, pass toolbar_button_id
-    to open the menu and select in one atomic call (recommended).
+    Use when an ALV menu button (Menu / ButtonAndMenu) or a context menu is
+    open, or pass toolbar_button_id to open the menu and select in one atomic
+    call (recommended). The menu_items of sap_press_alv_toolbar_button list
+    what a menu offers. Not for the screen menu bar - use sap_select_menu.
 
-    `menu_item_id` can be a technical function code (for example `@M00006`),
-    visible menu text (for example `Confirm WT in Foreground`), or a position
-    descriptor. You can pass human-readable menu text directly. The
-    menu_items of sap_press_alv_toolbar_button list what a menu offers.
+    Args:
+        menu_item_id: function code (e.g. '@M00006'), visible menu text
+            (e.g. 'Confirm WT in Foreground'), or a position descriptor.
+            Human-readable text can be passed directly.
+        toolbar_button_id: ALV toolbar button that opens the menu first.
+        select_by: 'auto' (default: text if menu_item_id has spaces, else
+            function code with text fallback), 'id' (function code), 'text'
+            (visible text), 'position' (position descriptor).
 
-    `select_by` controls how selection is performed:
-    - `auto` (default): heuristic based on whether `menu_item_id` has spaces
-    - `id`: function code
-    - `text`: visible menu text
-    - `position`: position descriptor
-    """
+    Returns: status 'selected' and screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -1835,11 +1983,20 @@ async def sap_select_alv_context_menu_item(
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_table_row(table_id: str, row: int, ctx: Context) -> dict:
-    """Select a row in a table/grid.
+    """Select one row in an ALV grid or TableControl (both types).
 
-    Works on both ALV grids and table controls. Row index is zero-based.
-    For ALV: uses absolute row index. For TableControl: scrolls to make
-    the row visible first if needed."""
+    Use when an action needs one selected row (e.g. before Delete, Details,
+    or a toolbar button). For several rows use sap_select_multiple_rows; for
+    every row of an ALV grid use sap_select_all_rows.
+
+    Args:
+        row: zero-based absolute row index (not the visible-row offset).
+
+    Returns: selected_row, status.
+
+    Notes: ALV: the selection replaces the current one. TableControl:
+    scrolls (best effort) to the row first; check the result with
+    sap_get_table_control_row_info."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_table_row(table_id, row))
@@ -1847,10 +2004,22 @@ async def sap_select_table_row(table_id: str, row: int, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_double_click_cell(table_id: str, row: int, column: str, ctx: Context) -> dict:
-    """Double-click a cell in a table/grid (often opens details or drills down).
+    """Double-click a cell in an ALV grid or TableControl (both types).
 
-    Row is zero-based. Column is the column name (from sap_read_table
-    or sap_get_column_info). Works on both ALV and TableControl."""
+    Use when a double-click opens details or drills down from a row (ALV
+    report line, SM30 entry). For a hotspot/link check sap_get_cell_info.
+    Not for a classic list line - use sap_set_focus on its line ID (from
+    sap_read_list with_ids=true), then F2 with sap_send_key.
+
+    Args:
+        row: zero-based absolute row index.
+        column: column name (from sap_read_table or sap_get_column_info);
+            a TableControl also takes the title or index.
+
+    Returns: status 'double_clicked' and screen (to detect navigation).
+
+    Notes: TableControl: scrolls to the row, selects it, focuses the cell
+    and sends F2 to the window."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -1860,10 +2029,25 @@ async def sap_double_click_cell(table_id: str, row: int, column: str, ctx: Conte
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_modify_cell(grid_id: str, row: int, column: str, value: str, ctx: Context) -> dict:
-    """Modify the value of a cell in an ALV grid or table control.
+    """Write a value into one cell of an ALV grid or TableControl (both types).
 
-    Only works on editable cells. Use sap_get_cell_info to check if
-    a cell is changeable before attempting to modify it."""
+    Use when one cell must change: an editable ALV grid cell (ALV cells have
+    no element IDs, so only this tool writes them) or a TableControl cell
+    addressed by absolute row. For many TableControl cells at once use
+    sap_set_batch_fields with cell_id templates from sap_read_table
+    (columns_only=true); there {row} is the VISIBLE row, not absolute.
+
+    Args:
+        row: zero-based absolute row index.
+        column: column name; a TableControl also takes the title or index.
+
+    Returns: row, column, value, status.
+
+    Notes: Only works on editable cells: check changeable with
+    sap_get_cell_info (ALV) first; its state shows why a value was rejected.
+    TableControl: scrolls to the row; if it is still not visible, nothing is
+    written and an error is returned.
+    Subject to the field_writes confirmation point."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.modify_cell(grid_id, row, column, value))
@@ -1871,9 +2055,20 @@ async def sap_modify_cell(grid_id: str, row: int, column: str, value: str, ctx: 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_set_current_cell(grid_id: str, row: int, column: str, ctx: Context) -> dict:
-    """Set the current (focused) cell in an ALV grid or table control.
+    """Focus a cell (current cell) in an ALV grid or TableControl (both types).
 
-    Useful before pressing toolbar buttons that act on the current cell."""
+    Use when a following action acts on the current cell, e.g. an ALV
+    toolbar button or a key sent with sap_send_key. For a plain screen field
+    use sap_set_focus. To read the focused cell use sap_get_current_cell.
+
+    Args:
+        row: zero-based absolute row index.
+        column: column name; a TableControl also takes the title or index.
+
+    Returns: row, column, status.
+
+    Notes: TableControl: scrolls to the row first; if it is still not
+    visible, nothing is focused and an error is returned."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.set_current_cell(grid_id, row, column))
@@ -1881,19 +2076,30 @@ async def sap_set_current_cell(grid_id: str, row: int, column: str, ctx: Context
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_column_info(grid_id: str, ctx: Context) -> dict:
-    """Get detailed column info from an ALV grid or table control.
+    """Get full column metadata of an ALV grid or TableControl (both types).
 
-    Returns column names, titles and tooltips; for an ALV grid also each
-    column's data_type (string, date, decimal, ...) and key flag, for a table
-    control each column's cell_type and cell_id template. For a lighter
-    alternative, use sap_read_table with columns_only=true."""
+    Use when you need column types or key flags, not data. For names and
+    titles only, sap_read_table(columns_only=true) is lighter (on a
+    TableControl it gives the same cell_type and cell_id templates).
+
+    Returns: column_count, columns (name, index, title, tooltip); ALV also
+    data_type (string, date, decimal, ...) and key; TableControl also
+    table_type, cell_type and cell_id template ({row} = zero-based visible
+    row, for sap_set_batch_fields)."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_column_info(grid_id))
 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_current_cell(table_id: str, ctx: Context) -> dict:
-    """Get the currently focused cell position in an ALV grid or table control."""
+    """Get the focused cell of an ALV grid or TableControl (both types).
+
+    Use when you need to know which cell has the cursor, e.g. after the user
+    clicked or after sap_set_current_cell. To move the focus use
+    sap_set_current_cell.
+
+    Returns: table_type; ALV: current_row, current_column (name);
+    TableControl: current_row, current_col (index). -1 when unknown."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_current_cell(table_id))
 
@@ -1902,15 +2108,26 @@ async def sap_get_current_cell(table_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_scroll_table_control(table_id: str, position: int, ctx: Context) -> dict:
-    """Scroll a GuiTableControl to a specific row position.
+    """Scroll a TableControl (GuiTableControl only) to put a row on top.
 
-    Does NOT work on ALV grids (they handle scrolling internally).
-    For reading data at a specific offset, prefer sap_read_table with
-    start_row parameter — it handles scrolling automatically.
+    Use when you must act on cells by visible-row ID (e.g. before
+    sap_set_batch_fields on rows below the first page). For reading at an
+    offset prefer sap_read_table start_row: it scrolls by itself. Does NOT
+    work on ALV grids (they scroll internally).
 
-    position in the response is the row SAP actually put at the top, which
-    can differ from the one asked for (then requested_position and a note
-    say so). Cell IDs ([col,row]) count visible rows from that row."""
+    Args:
+        position: absolute row to put at the top.
+
+    Returns: position (the row SAP actually put on top), visible_rows,
+    total_rows, scroll_max; requested_position and note when SAP chose
+    another top row. On failure: error, clamped_position, hint.
+
+    Notes: Cell IDs ([col,row]) count visible rows from the returned
+    position.
+    Scrolling re-renders the table: element IDs read before it may point at
+    other rows, so read them again.
+    Some popup tables refuse to scroll: then use the screen's navigation
+    buttons or its Position... dialog."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.scroll_table_control(table_id, position))
@@ -1922,10 +2139,16 @@ async def sap_get_table_control_row_info(
     ctx: Context,
     rows: list[int] | None = None,
 ) -> dict:
-    """Get row metadata (selectable, selected) from a GuiTableControl.
+    """Get selectable/selected state of TableControl rows (GuiTableControl only).
 
-    If rows is omitted, queries all visible rows.
-    Does NOT work on ALV grids."""
+    Use when you need to check which rows are selected, e.g. after
+    sap_select_table_row or sap_select_multiple_rows. Does NOT work on ALV
+    grids.
+
+    Args:
+        rows: absolute row indices; omitted, all visible rows.
+
+    Returns: row_count, rows (row, selectable, selected; or error)."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_table_control_row_info(table_id, rows))
 
@@ -1936,7 +2159,16 @@ async def sap_select_all_table_control_columns(
     ctx: Context,
     select: bool = True,
 ) -> dict:
-    """Select or deselect all columns in a GuiTableControl. Does NOT work on ALV grids."""
+    """Select or deselect all columns of a TableControl (GuiTableControl only).
+
+    Use when a TableControl function works on the selected columns. Not for
+    rows - use sap_select_multiple_rows; sap_select_all_rows is ALV only.
+    Does NOT work on ALV grids.
+
+    Args:
+        select: true selects all columns, false deselects them.
+
+    Returns: status 'all_selected' or 'all_deselected'."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_all_table_control_columns(table_id, select))
@@ -1946,20 +2178,35 @@ async def sap_select_all_table_control_columns(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_cell_info(grid_id: str, row: int, column: str, ctx: Context) -> dict:
-    """Get detailed cell metadata from an ALV grid.
+    """Get metadata of one ALV grid cell (GuiGridView only).
 
-    Returns value, changeable, cell_type (Normal, CheckBox, ValueList,
+    Use when you must know if a cell is editable before sap_modify_cell,
+    why a value was rejected, or whether a cell is a checkbox, dropdown,
+    button or hotspot. Does NOT work on a TableControl: read its cell with
+    sap_read_field on the cell ID.
+
+    Args:
+        row: zero-based absolute row index.
+        column: column name.
+
+    Returns: value, changeable, cell_type (Normal, CheckBox, ValueList,
     Button, ...), state (Normal, Error, Warning, Info: why a cell was
-    rejected), f4_help, hotspot, color, tooltip, max_length; plus checked
-    for a checkbox and list_box_count (entries) for a dropdown cell.
-    Does NOT work on GuiTableControl."""
+    rejected), f4_help, hotspot (+ hotspot_type), color, tooltip,
+    max_length; checked for a checkbox; list_box_count (entries) for a
+    dropdown cell. A key is left out when this SAP GUI version lacks it."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_cell_info(grid_id, row, column))
 
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_press_column_header(grid_id: str, column: str, ctx: Context) -> dict:
-    """Click a column header in an ALV grid (triggers sort). Does NOT work on GuiTableControl."""
+    """Click a column header of an ALV grid (GuiGridView only), e.g. to sort.
+
+    Use when clicking the header is the action you want (sort by that
+    column). For explicit sort/filter buttons use
+    sap_press_alv_toolbar_button. Does NOT work on a TableControl.
+
+    Returns: status 'pressed' and screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.press_column_header(grid_id, column))
@@ -1967,7 +2214,13 @@ async def sap_press_column_header(grid_id: str, column: str, ctx: Context) -> di
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_all_rows(grid_id: str, ctx: Context) -> dict:
-    """Select all rows in an ALV grid. Does NOT work on GuiTableControl."""
+    """Select every row of an ALV grid (GuiGridView only).
+
+    Use when an ALV action should apply to all rows. For some rows use
+    sap_select_multiple_rows. Does NOT work on a TableControl: there use
+    sap_select_multiple_rows or the screen's own Select All button.
+
+    Returns: status 'all_selected'."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_all_rows(grid_id))
@@ -1975,9 +2228,18 @@ async def sap_select_all_rows(grid_id: str, ctx: Context) -> dict:
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_multiple_rows(table_id: str, rows: list[int], ctx: Context) -> dict:
-    """Select multiple rows at once in an ALV grid or table control.
+    """Select several rows in an ALV grid or TableControl (both types).
 
-    Pass a list of row indices (e.g., [0, 2, 5])."""
+    Use when an action needs more than one selected row. For one row use
+    sap_select_table_row; for all rows of an ALV grid sap_select_all_rows.
+
+    Args:
+        rows: zero-based absolute row indices, e.g. [0, 2, 5].
+
+    Returns: selected_rows, count, status.
+
+    Notes: ALV: the list replaces the current selection. TableControl:
+    scrolls to each row and marks it selected."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_multiple_rows(table_id, rows))
@@ -1987,19 +2249,24 @@ async def sap_select_multiple_rows(table_id: str, rows: list[int], ctx: Context)
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_popup_window(ctx: Context) -> dict:
-    """Check if a popup/modal dialog is open (wnd[1], wnd[2], etc.).
+    """Read the topmost popup/modal dialog (wnd[1], wnd[2]...) without acting.
 
-    Returns the popup's title, text content, and available buttons so
-    you know how to respond. Also classifies the popup and suggests a
-    safe next action. Returns {popup_exists: false} if no popup.
+    Use when you need to know whether a popup is open and what it asks.
+    Not for answering it - use sap_handle_popup (action='read' also reads).
+    Not for the lines of an F4 hit list or other list popup - use
+    sap_read_list with window_id='wnd[1]'.
 
-    The popup's text is in `texts`: labels and display-only fields (a
-    message popup's lines). A popup whose body is a classic list (an F4
-    hit list, a note, a message's long text) has `list` (`cells`, `rows`,
-    `hint`) instead: its lines are never in `texts` or
-    `interactive_elements`; read them with sap_read_list. Radio buttons
-    and checkboxes in interactive_elements carry selected. `texts`,
-    `buttons` and `interactive_elements` are left out when empty."""
+    Returns: {popup_exists: false} if no popup; else window_id, title,
+    texts (labels and display-only fields, e.g. a message popup's lines),
+    buttons, interactive_elements (radio buttons and checkboxes carry
+    selected), has_inputs, classification, recommended_action and, when one
+    is clearly safe, safe_auto_action. texts, buttons and
+    interactive_elements are left out when empty.
+
+    Notes: a popup whose body is a classic list (F4 hit list, note, a
+    message's long text) has `list` (cells, rows, hint) instead: its lines
+    are never in texts or interactive_elements; read them with
+    sap_read_list."""
     c = _ctrl(ctx)
     return await _com(c.get_popup_window)
 
@@ -2010,28 +2277,32 @@ async def sap_handle_popup(
     action: Literal["read", "confirm", "cancel", "press", "auto"] = "read",
     button_text: str = "",
 ) -> dict | InputRequiredResult:
-    """Read and optionally act on the current popup/modal dialog.
+    """Read the current popup/modal dialog (wnd[1]+) and optionally press a button.
 
-    Use when active_window shows wnd[1] or higher. Combines popup
-    inspection and response in a single call.
+    Use when active_window shows wnd[1] or higher: inspects and answers the
+    popup in one call. To only look, sap_get_popup_window is read-only. For
+    the lines of an F4 hit list or list popup use sap_read_list.
 
-    Actions:
-    - read: return popup content without acting (default)
-    - confirm: press OK/Yes/Continue/Enter on the popup
-    - cancel: press Cancel (or F12) on the popup; never No, which on a
-      save prompt drops the changes
-    - press: press a specific button by its text or tooltip
-    - auto: take only a clearly safe action; otherwise return the popup read-only
+    Args:
+        action: 'read' (default) returns the popup without acting.
+            'confirm' presses OK/Yes/Continue/Enter. 'cancel' presses Cancel
+            (or F12), never No, which on a save prompt drops the changes.
+            'press' presses the button whose text or tooltip matches
+            button_text. 'auto' takes only a clearly safe action, otherwise
+            returns the popup read-only.
+        button_text: required for action='press'.
 
-    A press that may save (a Save button, or Yes/OK on a popup about saving,
-    e.g. "Save the changes first?") asks the user first, like F11 in
+    Returns: the popup contents plus classification, action_requested and
+    action; after a press also button_pressed, screen, popup_closed and
+    popup_after (a follow-up popup).
+
+    Notes: a press that may save (a Save button, or Yes/OK on a popup about
+    saving, e.g. "Save the changes first?") asks the user first, like F11 in
     sap_send_key. So does any answer but Cancel when the popup's question
     cannot be read (question_readable: false; SAP GUI's Edge browser
-    control). On such a popup, confirm never falls back to Enter, and auto
-    only reads. An accepted press reports confirmed_by_user: true.
-
-    Returns the popup contents plus classification, requested action,
-    and post-action screen/popup state when something was pressed."""
+    control). On such a popup confirm never falls back to Enter, and auto
+    only reads. An accepted press reports confirmed_by_user: true; a declined
+    one returns status 'cancelled' and nothing is pressed."""
     _check_write(ctx)
     c = _ctrl(ctx)
 
@@ -2061,10 +2332,19 @@ async def sap_handle_popup(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_get_toolbar_buttons(ctx: Context, window_id: str = "wnd[0]") -> dict:
-    """List all buttons on the system toolbar (tbar[0]) and app toolbar (tbar[1]).
+    """List buttons of the system toolbar (tbar[0]) and application toolbar (tbar[1]).
 
-    Returns button IDs, text, tooltip, and enabled state. This is for
-    standard SAP toolbars, NOT ALV (use sap_get_alv_toolbar for ALV)."""
+    Use when you need a toolbar button ID for sap_press_button (Execute,
+    Save, Back, application functions). This is for standard SAP toolbars,
+    NOT ALV - use sap_get_alv_toolbar for the ALV grid toolbar. On-screen
+    pushbuttons come from sap_get_screen_elements.
+
+    Args:
+        window_id: Window to read (default 'wnd[0]'; e.g. 'wnd[1]' for a
+            popup).
+
+    Returns: window_id, toolbars with system_toolbar and
+    application_toolbar lists of buttons (id, text, tooltip, enabled)."""
     c = _ctrl(ctx)
     return await _com(lambda: c.get_toolbar_buttons(window_id))
 
@@ -2073,12 +2353,21 @@ async def sap_get_toolbar_buttons(ctx: Context, window_id: str = "wnd[0]") -> di
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_read_shell_content(shell_id: str, ctx: Context) -> dict:
-    """Read content from a GuiShell subtype (e.g., HTMLViewer).
+    """Read the content of a GuiShell control, e.g. an HTML viewer (HTMLViewer).
 
-    An HTML viewer's page text and URL are readable only with the Internet
-    Explorer browser control; with the Edge control (SAP GUI 7.70+ default,
-    e.g. the F1 Performance Assistant) the response says so in `note`.
-    Use sap_get_screen_elements first to find shell element IDs."""
+    Use when a screen shows content in a shell control that is not a grid,
+    tree or text editor. Not for ALV grids - use sap_read_table; not for
+    trees - use sap_read_tree; not for multiline text editors - use
+    sap_read_textedit. Find shell IDs with sap_get_screen_elements first.
+
+    Returns: shell_id, type, sub_type; for an HTML viewer browser_control
+    and, when readable, url and text (capped at 5000 chars); other shells
+    their text.
+
+    Notes: An HTML viewer's page text and URL are readable only with the
+    Internet Explorer browser control; with the Edge control (SAP GUI 7.70+
+    default, e.g. the F1 Performance Assistant) the response says so in
+    `note`."""
     c = _ctrl(ctx)
     return await _com(lambda: c.read_shell_content(shell_id))
 
@@ -2091,22 +2380,30 @@ async def sap_read_list(
     scroll_to: int = -1,
     with_ids: bool = False,
 ) -> dict:
-    """Read a classic ABAP list (WRITE output of a report) as lines of text.
+    """Read a classic ABAP list (WRITE output, F4 hit list) as lines of text.
 
-    Use it when a report shows a plain list rather than an ALV grid (program
-    SAPMSSY0, screen 120), and for F4 hit lists in a popup (window_id=
-    'wnd[1]'). Such a list has no table object: every word is its own label,
-    so sap_get_screen_elements leaves the cells out and reports it under
-    'lists'. This returns the page as the lines the user sees, with no
-    screenshot needed.
+    Use when a report shows a plain list instead of an ALV grid (program
+    SAPMSSY0, screen 120), for F4 hit lists and long texts in a popup
+    (window_id='wnd[1]'), or when sap_get_screen_elements reports 'lists'.
+    Such a list has no table object (every word is its own label), so
+    discovery leaves the cells out. No screenshot needed. Not for ALV grids
+    or TableControls - use sap_read_table.
 
-    - colors: rows whose text has a semantic list colour, e.g. 'negative'
-      (red, errors), 'positive' (green), 'total', 'heading'
-    - scroll: present when the list is longer than the page; pass
-      scroll_to=position+page_size to read the next page
-    - with_ids=true adds the ID of each line's first label, to set the focus
-      on a line (sap_set_focus) before F2 / double-click
-    - is_list=false means this screen has no list: use sap_read_table"""
+    Args:
+        window_id: window holding the list (default 'wnd[0]').
+        max_lines: line limit of the page read (default 200).
+        scroll_to: vertical scrollbar position to move to first; -1 reads
+            the page now shown.
+        with_ids: add each line's first label ID, to set the focus on a line
+            (sap_set_focus) before F2 / double-click.
+
+    Returns: is_list, first_row, lines; colors per row with a semantic list
+    colour ('negative' red/errors, 'positive' green, 'total', 'heading');
+    line_ids (with_ids); truncated (more lines than max_lines); scroll
+    (position, maximum, page_size) when the list is longer than the page:
+    next page with scroll_to=position+page_size. Checkboxes read [x] / [ ].
+
+    Notes: is_list=false means this screen has no list: use sap_read_table."""
     c = _ctrl(ctx)
     return await _com(
         lambda: c.read_list(
@@ -2121,15 +2418,20 @@ async def sap_read_list(
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_read_tree(tree_id: str, ctx: Context, max_nodes: int = 200) -> dict:
-    """Read data from a tree control (TableTreeControl, ColumnTreeControl, etc.).
+    """Read all loaded nodes of a tree control (Simple, List, Column/TableTree).
 
-    Returns node hierarchy with texts and column values. For large trees
-    (e.g., SPRO with 1000+ nodes), use sap_get_tree_node_children for
-    step-by-step navigation instead. Use sap_search_tree_nodes to find
-    specific nodes by text.
+    Use for small trees, or to learn a tree's column names. Not for large
+    trees like SPRO (1000+ nodes) - use sap_get_tree_node_children step by
+    step. To find a node by its text use sap_search_tree_nodes.
 
-    total_nodes is the number of nodes read; truncated=true means the tree
-    has more loaded nodes (available_nodes) than max_nodes allowed."""
+    Returns: tree_type, hierarchy_title, column_names, column_titles, nodes
+    (key, text, parent_key, children_count, is_folder, is_expanded,
+    hierarchy_level, columns), total_nodes (nodes read), available_nodes,
+    truncated.
+
+    Notes: truncated=true means the tree has more loaded nodes
+    (available_nodes) than max_nodes allowed. Collapsed subtrees are not
+    loaded, so they are not read."""
     c = _ctrl(ctx)
     capped = min(max_nodes, config.max_table_rows)
     return _note_cap(
@@ -2139,10 +2441,13 @@ async def sap_read_tree(tree_id: str, ctx: Context, max_nodes: int = 200) -> dic
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_expand_tree_node(tree_id: str, node_key: str, ctx: Context) -> dict:
-    """Expand a folder node in a tree control to reveal its children.
+    """Expand a folder node in a tree control to load and show its children.
 
-    After expanding, use sap_get_tree_node_children or sap_read_tree
-    to see the newly visible child nodes."""
+    Use when you only need to open a node. To expand and list the children
+    in one call use sap_get_tree_node_children with expand=true; otherwise
+    read them afterwards with sap_get_tree_node_children or sap_read_tree.
+
+    Returns: tree_id, node_key, status 'expanded', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.expand_tree_node(tree_id, node_key))
@@ -2150,7 +2455,11 @@ async def sap_expand_tree_node(tree_id: str, node_key: str, ctx: Context) -> dic
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_collapse_tree_node(tree_id: str, node_key: str, ctx: Context) -> dict:
-    """Collapse a folder node in a tree control (e.g. SPRO/customizing tree)."""
+    """Collapse a folder node in a tree control (e.g. the SPRO/customizing tree).
+
+    Use to close an expanded node. To open one use sap_expand_tree_node.
+
+    Returns: tree_id, node_key, status 'collapsed', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.collapse_tree_node(tree_id, node_key))
@@ -2158,10 +2467,13 @@ async def sap_collapse_tree_node(tree_id: str, node_key: str, ctx: Context) -> d
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_select_tree_node(tree_id: str, node_key: str, ctx: Context) -> dict:
-    """Select a node in a tree control.
+    """Select (highlight) a node in a tree control without opening it.
 
-    Highlights the node without opening it. For SPRO-style trees,
-    use sap_click_tree_link on the execute icon column instead."""
+    Use before a toolbar button or menu that acts on the selected node. To
+    open a node use sap_double_click_tree_node. To run a SPRO activity use
+    sap_click_tree_link on the execute icon column instead.
+
+    Returns: tree_id, node_key, status 'selected', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.select_tree_node(tree_id, node_key))
@@ -2169,11 +2481,15 @@ async def sap_select_tree_node(tree_id: str, node_key: str, ctx: Context) -> dic
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_double_click_tree_node(tree_id: str, node_key: str, ctx: Context) -> dict:
-    """Double-click a node in a tree control (often opens details or drills down).
+    """Double-click a tree node (usually opens its details or drills down).
 
-    In SPRO/customizing trees, this may open documentation (hypertext)
-    rather than executing the activity. Use sap_click_tree_link on the
-    execute column (typically column '2') for SPRO activities."""
+    Use to open a node, e.g. an object in an SE80 or menu tree. Not for SPRO
+    activities: in SPRO/customizing trees this may open the documentation
+    (hypertext) instead of executing - use sap_click_tree_link on the
+    execute column (typically '2'). For one column cell of the node row use
+    sap_double_click_tree_item.
+
+    Returns: tree_id, node_key, status 'double_clicked', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(lambda: c.double_click_tree_node(tree_id, node_key))
@@ -2183,10 +2499,17 @@ async def sap_double_click_tree_node(tree_id: str, node_key: str, ctx: Context) 
 async def sap_double_click_tree_item(
     tree_id: str, node_key: str, item_name: str, ctx: Context,
 ) -> dict:
-    """Double-click a specific item (column cell) in a tree node row.
+    """Double-click one item (column cell) of a node row in a column/list tree.
 
-    item_name is the column name (e.g., 'Column1', 'Column2').
-    Use sap_read_tree to discover column names for the tree."""
+    Use when the action depends on the column clicked. For the node as a
+    whole use sap_double_click_tree_node; for a hyperlink or icon item (SPRO
+    execute icon) use sap_click_tree_link.
+
+    Args:
+        item_name: the column name (e.g. 'Column1', 'Column2'); get it from
+            column_names in sap_read_tree.
+
+    Returns: tree_id, node_key, item_name, status 'double_clicked', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -2196,11 +2519,17 @@ async def sap_double_click_tree_item(
 
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_click_tree_link(tree_id: str, node_key: str, item_name: str, ctx: Context) -> dict:
-    """Click a hyperlink in a tree node item.
+    """Click a hyperlink/icon item in a tree node row (e.g. SPRO execute icon).
 
-    For SPRO/customizing trees, click on the execute icon column
-    (typically item_name='2') to run an activity. Use sap_read_tree
-    to see which columns have link-type items."""
+    Use to run a SPRO/customizing activity: click the execute icon column,
+    typically item_name='2'. Double-clicking the node
+    (sap_double_click_tree_node) may only open its documentation. Use
+    sap_read_tree to see which columns hold link-type items.
+
+    Args:
+        item_name: the column name of the link item (SPRO execute: '2').
+
+    Returns: tree_id, node_key, item_name, status 'clicked', screen."""
     _check_write(ctx)
     c = _ctrl(ctx)
     return await _com(
@@ -2210,9 +2539,13 @@ async def sap_click_tree_link(tree_id: str, node_key: str, item_name: str, ctx: 
 
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_find_tree_node_by_path(tree_id: str, path: str, ctx: Context) -> dict:
-    """Find a tree node key by its path.
+    """Get a tree node's key from its position path of child indices.
 
-    E.g., '2\\1\\2' = 2nd child of root, then 1st child, then 2nd."""
+    Use when you know where a node sits but not its key, e.g. path
+    '2\\1\\2' = 2nd child of root, then its 1st child, then that one's 2nd
+    child. To find a node by its text use sap_search_tree_nodes.
+
+    Returns: tree_id, path, node_key, status 'found'."""
     c = _ctrl(ctx)
     return await _com(lambda: c.find_tree_node_by_path(tree_id, path))
 
@@ -2220,20 +2553,25 @@ async def sap_find_tree_node_by_path(tree_id: str, path: str, ctx: Context) -> d
 @mcp.tool(annotations=_READ_ONLY, tags=_TAGS_READ)
 async def sap_search_tree_nodes(tree_id: str, search_text: str, ctx: Context,
                                 column: str = "", max_results: int = 20) -> dict:
-    """Search for tree nodes by text. Returns matches with full ancestor paths.
+    """Search loaded tree nodes by text; returns matches with full ancestor paths.
 
-    Useful for finding nodes in deep trees where the same label appears
-    in multiple branches. Case-insensitive substring match.
-    Optionally pass column to search in a specific column instead of node text.
+    Use to find a node key by its label, including in deep trees where the
+    same label appears in several branches (the path tells them apart).
+    Case-insensitive substring match. To get a key from a position path use
+    sap_find_tree_node_by_path.
 
-    **Important limitation**: Only searches nodes that are already loaded
-    (expanded) in the tree. Collapsed subtrees are not searched. If you
-    don't find what you expect, expand parent nodes first using
-    sap_get_tree_node_children with expand=true, then search again.
+    Args:
+        column: search this column's text instead of the node text.
 
-    total_matches counts the matches returned. stopped_early=true means the
-    search reached max_results before the last loaded node, so more
-    matches are possible."""
+    Returns: matches (key, text, path, is_folder, hierarchy_level),
+    total_matches (matches returned), total_nodes, searched_nodes,
+    stopped_early.
+
+    Notes: only nodes already loaded (expanded) are searched; collapsed
+    subtrees are not. If you do not find what you expect, expand parent
+    nodes first with sap_get_tree_node_children expand=true, then search
+    again. stopped_early=true means the search reached max_results before
+    the last loaded node, so more matches are possible."""
     c = _ctrl(ctx)
     capped = min(max_results, config.max_table_rows)
     return _note_cap(await _com(lambda: c.search_tree_nodes(
@@ -2244,11 +2582,20 @@ async def sap_search_tree_nodes(tree_id: str, search_text: str, ctx: Context,
 @mcp.tool(annotations=_WRITE, tags=_TAGS_WRITE)
 async def sap_get_tree_node_children(tree_id: str, ctx: Context, node_key: str = "",
                                      expand: bool = False) -> dict:
-    """Get direct children of a tree node. Much faster than read_tree for
-    step-by-step navigation of deep trees (e.g., SPRO).
+    """List the direct children of one tree node; optionally expand it first.
 
-    Omit node_key or pass empty string for root-level nodes.
-    Set expand=true to expand the node first (requires write permission)."""
+    Use to walk a big tree step by step (e.g. SPRO): much faster than
+    sap_read_tree, which reads every loaded node. To find a node by text use
+    sap_search_tree_nodes.
+
+    Args:
+        node_key: parent node; empty (default) lists the root nodes.
+        expand: true expands node_key first (needs write permission; ignored
+            for the root).
+
+    Returns: node_key, children_count, children (key, text, is_folder,
+    is_expanded, children_count); for a non-root node also node_text and
+    path; with expand also screen, and expand_error if expanding failed."""
     if expand:
         _check_write(ctx)
     c = _ctrl(ctx)
@@ -2280,34 +2627,39 @@ async def sap_get_screen_elements(
     changeable_only: bool = False,
     expand_tables: bool = False,
 ) -> dict:
-    """Discover all elements on the current SAP screen.
+    """Discover the elements (IDs, types, texts) of the current SAP screen.
 
-    Useful for finding field IDs when working with a new screen.
+    Use when you start on an unknown screen: the entry point for finding
+    field, button, checkbox, radio, dropdown, tab, table and shell IDs.
+    Never guess IDs. Toolbar buttons: sap_get_toolbar_buttons. Popup
+    content: sap_get_popup_window.
+    What it leaves out:
+    - A TableControl (SM30-style) is ONE element, not one per cell: use
+      sap_read_table(columns_only=true) for columns and cell_id templates.
+    - A classic list (report WRITE output, SE16 standard list, F4 hit list)
+      is left out and reported under 'lists': read it with sap_read_list.
+    - Docking containers sit BESIDE the user area, not inside it: the
+      dialog-structure tree of a view cluster (SM34, most IMG activities)
+      and the SE80 tree are under 'wnd[0]/shellcont'.
 
-    Use type_filter and changeable_only to reduce response size on
-    complex screens (e.g. type_filter="GuiTextField,GuiCTextField"
-    to find only input fields).
+    Args:
+        container_id: Where to start (default 'wnd[0]/usr'). 'wnd[0]/mbar'
+            gives the menu bar; a docking container id (e.g.
+            'wnd[0]/shellcont') its content; 'wnd[0]' with max_depth=1 all
+            top-level areas.
+        max_depth: Recursion depth (default 2). 1 = quick overview, 3+ for
+            deeply nested layouts (splitters, tab strips with
+            sub-containers).
+        type_filter: Comma-separated types, e.g. "GuiTextField,GuiCTextField"
+            for input fields only. With changeable_only it shrinks the
+            response on complex screens.
+        expand_tables: List every visible cell of TableControls and classic
+            lists (large).
 
-    max_depth controls how deep to recurse into containers (default 2).
-    Use max_depth=1 for a quick overview, max_depth=3+ for deeply nested
-    layouts (splitter containers, tab strips with sub-containers).
-
-    Pass container_id='wnd[0]/mbar' to discover the menu bar structure.
-
-    Radio buttons and checkboxes report selected (true/false); a dropdown
-    reports its selected key.
-
-    A table control (SM30-style) is ONE element here, not one per cell: use
-    sap_read_table(columns_only=true) for its columns and cell_id templates.
-    A classic list (report WRITE output, SE16 standard list, F4 hit list) is
-    left out and reported under 'lists': read it with sap_read_list.
-    expand_tables=true lists every visible cell of both (large).
-
-    Docking containers sit BESIDE the user area, not inside it: the
-    dialog-structure tree of a view cluster (SM34, most IMG activities) and
-    the SE80 tree are under 'wnd[0]/shellcont'. When the window has any, the
-    response lists them as docking_containers; discover them with that id,
-    or pass container_id='wnd[0]' (max_depth=1) for all top-level areas."""
+    Returns: element_count, elements (id, type, name, text, changeable;
+    radio buttons and checkboxes add selected true/false, a dropdown its
+    selected key); docking_containers when the window has any; lists and
+    note when classic lists were left out."""
     c = _ctrl(ctx)
     usr_window = re.search(r"(wnd\[\d+\])/usr$", container_id.strip())
 
@@ -2345,17 +2697,24 @@ async def sap_screenshot(
     save_path: str = "",
     inline: bool = True,
 ) -> ToolResult:
-    """Take a screenshot of the current SAP window.
+    """Capture the current SAP window as a PNG image, optionally saved to a file.
 
     Use as a fallback when structured tools (sap_get_screen_elements,
-    sap_read_field, sap_read_table) return empty or confusing results,
-    e.g., on Web Dynpro screens where the element tree is non-standard.
+    sap_read_field, sap_read_table) return empty or confusing results, e.g.
+    Web Dynpro screens with a non-standard element tree, or to put a
+    screenshot into a document. Not for showing the user what is about to
+    be written - use sap_preview.
 
-    To put a screenshot into a document, pass save_path (must end in .png,
-    directory must exist, existing files are never overwritten). The file
-    keeps SAP GUI's full resolution; the inline image is capped at 1920px.
-    The response then also reports the absolute path and pixel size. Set
-    inline=False to skip the image when only the file is needed."""
+    Args:
+        save_path: optional file path; must end in .png, its directory must
+            exist, existing files are never overwritten. The file keeps SAP
+            GUI's full resolution.
+        inline: False skips the inline image when only the file is needed.
+
+    Returns: the image (inline copy capped at 1920px); with save_path also
+    filepath (absolute), width, height, size_bytes.
+
+    Notes: Read-only."""
     c = _ctrl(ctx)
     if not save_path.strip():
         result = await _com(c.take_screenshot)
@@ -2437,11 +2796,23 @@ async def sap_preview(
     pending_fields: dict[str, str] | None = None,
     include_screenshot: bool = True,
 ) -> ToolResult:
-    """Render a preview card of the current SAP screen for the user:
-    screenshot, session/transaction info, status bar, and the values the
-    agent is about to write (pending_fields). Call before significant
-    writes (batch fills, F11 save) or whenever the user asks to see
-    what's about to happen. Read-only: nothing is written or saved."""
+    """Show the user a preview card of the current SAP screen and pending values.
+
+    Use before significant writes (sap_set_batch_fields fills, F11 save),
+    before a call gated by a confirmation point, or whenever the user asks
+    to see what is about to happen. Not for the agent's own visual check -
+    use sap_screenshot.
+
+    Args:
+        pending_fields: {field: value} the agent is about to write.
+        note: short text shown on the card.
+        include_screenshot: False leaves the screenshot out.
+
+    Returns: text summary (session/transaction info, screen, status bar,
+    pending values) plus the screenshot; hosts with MCP Apps UI get a
+    rendered card.
+
+    Notes: Read-only: nothing is written or saved."""
     c = _ctrl(ctx)
     screen = await _com(c.get_screen_info)
     session = _to_dict(await _com(c.get_session_info))
@@ -2507,36 +2878,41 @@ async def sap_set_confirmation_points(
                          "all_writes", "attach"]],
     ctx: Context,
 ) -> dict | InputRequiredResult:
-    """Choose which SAP operations need the user's explicit approval first.
+    """Set which SAP operations need the user's explicit approval before they run.
 
-    Replaces this session's set of confirmation points. When a point is
-    active, every matching tool call pauses and asks the user to approve it
-    (MCP elicitation) before anything reaches SAP; declining returns an error
-    and nothing is executed.
+    Use when the user wants to approve writes, transactions or session
+    attach first. Replaces this session's set of points. Each matching tool
+    call then pauses for approval (MCP elicitation) before anything reaches
+    SAP; declining returns an error and nothing is executed.
 
-    Points:
-    - transactions: sap_execute_transaction
-    - batch_fields: sap_set_batch_fields
-    - field_writes: sap_set_field, sap_modify_cell, sap_set_textedit,
-      sap_select_checkbox, sap_select_radio_button, sap_select_combobox_entry
-    - all_writes: every write-tagged tool. Strict and noisy — many write tools
-      only select, scroll or navigate, and they will all prompt. Under
-      all_writes, sap_send_key("F11") asks twice: once for the category and
-      once for the unchanged save gate.
-    - attach: sap_connect_existing lets the user pick the SAP session in a
-      dialog, unless the call names a system with exactly one open session.
+    Args:
+        points: the full new set, any of:
+            transactions: sap_execute_transaction.
+            batch_fields: sap_set_batch_fields.
+            field_writes: sap_set_field, sap_modify_cell, sap_set_textedit,
+                sap_select_checkbox, sap_select_radio_button,
+                sap_select_combobox_entry.
+            all_writes: every write-tagged tool. Strict and noisy: tools that
+                only select, scroll or navigate prompt too, and
+                sap_send_key("F11") asks twice (once for the category, once
+                for the unchanged save gate).
+            attach: sap_connect_existing lets the user pick the SAP session
+                in a dialog, unless the call names a system with exactly one
+                open session.
 
-    'save' (F11 / Save key, Save toolbar button) is always on and cannot be
-    turned off. Points set by the server's --confirm flag cannot be removed
-    either. Adding a point is silent; *removing* one asks the user first, and
-    a declined removal keeps the point.
+    Returns: points (with provenance), active, removal_declined, always_on,
+    settable, message.
 
-    Confirmation prompts block until the user answers, and on clients without
-    elicitation support the gated call fails instead of running unconfirmed
-    (same fail-closed rule as the save gate). On such a client points also
-    cannot be removed, so activating one there blocks that whole category for
-    the rest of the session. Call sap_preview before a gated action so the
-    user can see the screen and pending values first."""
+    Notes: 'save' (F11 / Save key, Save toolbar button) is always on and
+    cannot be turned off. Points set by the server's --confirm flag cannot
+    be removed either. Adding a point is silent; removing one asks the user
+    first, and a declined removal keeps the point.
+    Prompts block until the user answers. Fail closed: on a client without
+    elicitation a gated call fails instead of running unconfirmed, and
+    points cannot be removed, so a point turned on there blocks that whole
+    category for the rest of the session.
+    Call sap_preview before a gated action so the user sees the screen and
+    pending values first."""
     if _session_mgr is None:
         # Fail loudly: reporting success for points that are not stored
         # anywhere would be a silent safety failure.
@@ -2624,13 +3000,22 @@ async def sap_get_workflow_guide(
     workflow: WorkflowName,
     target: str,
 ) -> dict:
-    """Return step-by-step guidance for a common SAP workflow.
+    """Return step-by-step guidance for a common multi-step SAP GUI workflow.
 
-    Available workflows:
-    - **search_help**: F4 search help on a field. `target` = field ID.
-    - **table_export**: Paginated table export. `target` = table element ID.
-    - **spro_navigate**: SPRO customizing navigation. `target` = activity name.
-    """
+    Use before F4 value help on a field, a paginated export of an ALV grid
+    or TableControl, or navigating the SPRO IMG tree. Not for a guide to a
+    specific transaction (SM30, /SCWM/MON) - use sap_get_transaction_guide.
+
+    Args:
+        workflow: search_help (F4 search help on a field), table_export
+            (paginated table export), spro_navigate (SPRO customizing
+            navigation).
+        target: field ID for search_help, table element ID for
+            table_export, IMG activity name for spro_navigate.
+
+    Returns: workflow, target_parameter, target, guide (text).
+
+    Notes: Read-only; nothing is sent to SAP."""
     guide_text = render_workflow_guide(workflow, target)
     return {
         "workflow": workflow,
@@ -2649,17 +3034,27 @@ async def sap_get_transaction_guide(
     transaction: str,
     task: str = "",
 ) -> dict:
-    """Return a generic, read-first guide for a supported SAP transaction.
+    """Return a read-first guide for a supported transaction: SM30/SM34 or /SCWM/MON.
 
-    Available transactions:
-    - **/SCWM/MON**: EWM Warehouse Monitor with tree navigation and ALV results.
-    - **SM30**: table/view maintenance and view clusters (SM34) - also what
-      most IMG activities open: reading the table, the docked dialog-structure
-      tree, new entries, saving and the customizing request prompt.
+    Use before working in SM30/SM34 table maintenance (also what most SPRO
+    IMG activities open) or the EWM Warehouse Monitor. Not for generic
+    workflows (F4 help, table export, SPRO navigation) - use
+    sap_get_workflow_guide.
 
-    Aliases accepted: `SCWM/MON`, `warehouse monitor`, `ewm warehouse monitor`,
-    `SM34`, `table maintenance`, `view maintenance`, `view cluster`.
-    """
+    Args:
+        transaction: /SCWM/MON (EWM Warehouse Monitor: tree navigation and
+            ALV results) or SM30 (table/view maintenance and view clusters
+            (SM34): reading the table, the docked dialog-structure tree, new
+            entries, saving and the customizing request prompt). Aliases:
+            SCWM/MON, warehouse monitor, ewm warehouse monitor, SM34, table
+            maintenance, view maintenance, view cluster.
+        task: optional user goal, worked into the guide.
+
+    Returns: transaction (canonical name), task, mode ('read-first'), guide
+    (text).
+
+    Notes: Read-only; an unknown transaction returns an error listing the
+    supported ones."""
     canonical = normalize_transaction(transaction)
     guide_text = render_transaction_guide(canonical, task)
     return {
@@ -2678,12 +3073,18 @@ async def sap_get_transaction_guide(
 # server opened, so it does not claim to be read-only.
 @mcp.tool(annotations=_DESTRUCTIVE, tags=_TAGS_READ)
 async def sap_disconnect(ctx: Context) -> dict:
-    """Disconnect from the current SAP session and release the binding.
+    """Detach from the current SAP session and release this MCP session's binding.
 
-    Closes only the sessions this MCP session opened: the one sap_connect
-    logged on in and any /o window opened from it. Sessions that were
-    attached (via sap_connect_existing), and /o windows opened from them, are
-    detached but left open so the user can continue working manually."""
+    Use when done with SAP, or before binding to another session with
+    sap_connect_existing or sap_connect.
+
+    Returns: released, was_connected, action (closed | detached | none),
+    closed_sessions when sessions were closed.
+
+    Notes: Closes only sessions this MCP session opened: the one sap_connect
+    logged on in and any /o window opened from it. Sessions attached via
+    sap_connect_existing, and /o windows opened from them, are detached but
+    left open so the user can keep working manually."""
     key = _session_key(ctx)
     return await _com(lambda: _session_mgr.release(key))
 
