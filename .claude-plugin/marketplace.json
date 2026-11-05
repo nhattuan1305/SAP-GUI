@@ -1,0 +1,14 @@
+{
+  "name": "sap-gui",
+  "description": "SAP GUI for Windows automation for Claude Code",
+  "owner": {
+    "name": "nhattuan1305"
+  },
+  "plugins": [
+    {
+      "name": "sap-gui",
+      "source": "./plugin",
+      "description": "SAP GUI for Windows automation: the mcp-sap-gui MCP server plus /sap-explore, /sap-status and /sap-table-dump commands"
+    }
+  ]
+}

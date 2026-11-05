@@ -2,6 +2,12 @@
 
 Every release and what changed for someone running the server. The [GitHub release pages](https://github.com/kts982/mcp-sap-gui/releases) also list the merged pull requests and their authors.
 
+## Unreleased
+
+### Added
+
+- **Claude Code plugin.** `/plugin marketplace add nhattuan1305/SAP-GUI`, then `/plugin install sap-gui@sap-gui`, sets up the server and the `/sap-explore`, `/sap-status` and `/sap-table-dump` commands in one step: [Clients](docs/CLIENTS.md).
+
 ## 0.6.0 — 2026-10-28
 
 Support for MCP 2026-07-28 next to the earlier protocol versions, with confirmation questions that hold on both; Python 3.11 or later; documentation reorganised by task.

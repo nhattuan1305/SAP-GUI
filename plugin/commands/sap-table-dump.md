@@ -1,3 +1,8 @@
+---
+description: Read all rows from the table on the current SAP screen, across pages
+argument-hint: [what to read]
+---
+
 Read ALL rows from the table on the current SAP screen, handling pagination for both ALV grids and TableControls.
 
 The user wants: $ARGUMENTS

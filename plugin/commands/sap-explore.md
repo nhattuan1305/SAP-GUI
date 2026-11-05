@@ -1,3 +1,7 @@
+---
+description: Explore the current SAP screen and report what you find.
+---
+
 Explore the current SAP screen and report what you find.
 
 Steps:

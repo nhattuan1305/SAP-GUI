@@ -41,6 +41,8 @@ More, with example prompts: [What it can do](https://github.com/kts982/mcp-sap-g
    ```
 
    In the Claude Code CLI, for example: `claude mcp add sap-gui --scope user -- uvx "mcp-sap-gui[screenshots]"`. Every client: [Clients](https://github.com/kts982/mcp-sap-gui/blob/master/docs/CLIENTS.md).
+
+   Or install the Claude Code plugin, which also adds the `/sap-explore`, `/sap-status` and `/sap-table-dump` commands: `/plugin install sap-gui --marketplace nhattuan1305/SAP-GUI`.
 3. Log on to SAP in SAP Logon, then ask: *"Connect to my open SAP session and tell me what system I'm on."*
 
 Step by step, including updating to a new release: [Getting started](https://github.com/kts982/mcp-sap-gui/blob/master/docs/GETTING_STARTED.md).

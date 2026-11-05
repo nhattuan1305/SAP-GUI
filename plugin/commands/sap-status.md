@@ -1,3 +1,7 @@
+---
+description: Give a quick status report on the current SAP session.
+---
+
 Give a quick status report on the current SAP session.
 
 Steps:

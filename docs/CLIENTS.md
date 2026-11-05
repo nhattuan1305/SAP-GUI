@@ -55,6 +55,17 @@ For one project only, commit a `.mcp.json` in its root (Claude Code asks once wh
 
 `/mcp` in Claude Code shows whether the server is connected.
 
+### As a plugin
+
+The plugin adds the server and three commands: `/sap-explore`, `/sap-status` and `/sap-table-dump`. In Claude Code:
+
+```text
+/plugin marketplace add nhattuan1305/SAP-GUI
+/plugin install sap-gui@sap-gui
+```
+
+It needs uv, like the other setups. The first start downloads the package, so `/mcp` may show a timeout once. Remove a `sap-gui` server you added with `claude mcp add` before, or both run. The plugin has no options; to pass options such as `--read-only`, use `claude mcp add` instead.
+
 ## GitHub Copilot CLI
 
 ```powershell
